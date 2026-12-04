@@ -61,6 +61,16 @@ def theil_sen_log(d):
     return slopes[len(slopes) // 2]
 
 
+def geometric_total(level, r, days=30):
+    """Sum of `days` geometric steps from `level`, growth damped 0.97/day."""
+    tot = 0.0
+    cur = level
+    for t in range(1, days + 1):
+        cur *= 1.0 + r * (0.97 ** (t - 1))
+        tot += cur
+    return tot
+
+
 def predict(g):
     """Return (predicted 30-day total visits, rank score) for one game."""
     raw = g.get("daily_visits") or []
@@ -69,12 +79,7 @@ def predict(g):
     r = theil_sen_log(d)
     r = max(0.0, min(cap, r))
     level = max(1.0, d[-1]) if d else 1.0
-    tot = 0.0
-    cur = level
-    for t in range(1, 31):
-        cur *= 1.0 + r * (0.97 ** (t - 1))
-        tot += cur
-    pred_total = g.get("visits", 0) + tot
+    pred_total = g.get("visits", 0) + geometric_total(level, r)
     fav = g.get("favorites", 0) / max(1, g.get("visits", 1))
     fav = max(0.0, min(0.15, fav))
     score = math.log(max(1.0, pred_total)) + 10.0 * (fav - 0.05)
