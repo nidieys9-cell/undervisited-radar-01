@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""Undervisited Radar: rank the next Roblox breakout.
+"""Undervisited Radar: spot the next Roblox breakout before it happens.
 
-Reads one snapshot (JSON) from /input/<id>.in (or argv[1]) and writes
-{"ranked": [...]} to /output/<id>.out (or argv[2]).
+Input: one snapshot (JSON) at /input/<id>.in, or the path given as
+argv[1]. Output: {"ranked": [...]} at /output/<id>.out, or argv[2].
 
-Method (fitted on the 12 public practice snapshots):
-- Despike each game's 14 daily counts (isolated one-day spikes decay over
-  days and must not inflate the trend), then take the Theil-Sen slope of
-  log daily visits as the daily growth rate, capped (short hand-written
-  series may grow faster than simulated 14-day ones).
-- Extrapolate geometrically for 30 days with the growth rate damped by
-  0.97 per day; predicted total = visits + extrapolated gain.
+How it works (tuned against the 12 public practice snapshots):
+
+- Clean each game's 14 daily visit counts first: a lone one-day spike
+  fades over the following days, so it must not be allowed to bend the
+  trend line. Then read the daily growth rate off the Theil-Sen slope
+  of log daily visits. Short hand-written series are allowed to grow
+  faster than simulated 14-day ones, hence the higher cap there.
+- Project the cleaned level forward geometrically for 30 days, with
+  the daily growth rate shrinking by a factor of 0.97 each day; the
+  predicted total is today's visits plus that projected gain.
 - Rank by log(predicted total) plus a staying-power bonus from the
-  favorites share (favorites/visits), which the practice data shows
-  separates breakouts from look-alikes.
-- Pick count follows the week type, read off the platform-wide share of
-  games growing faster than 5%/day and the median growth rate: a week
-  where nothing breaks out is flat/weak (output []), a quiet week gets
-  3 picks, a normal week 6, a viral week 10. Only games whose predicted
-  total reaches 100,000 visits are picked.
-Deterministic, stdlib only, no network, no randomness.
+  favorites share (favorites divided by visits): in the practice data
+  this is what separates true breakouts from look-alikes.
+- How many to pick depends on the week type, judged from the whole
+  platform: the share of games growing faster than 5% a day and the
+  median growth rate. A flat week where nothing breaks out yields an
+  empty list; a quiet week 3 picks, a normal week 6, a viral week 10.
+  Only games whose predicted total reaches 100,000 visits are picked.
+
+`geometric_total` below is the projection helper: it steps the level
+forward day by day, damping the growth rate by 0.97 per day, and adds
+up the 30 daily totals.
+
+Deterministic, standard library only, no network, no randomness.
 """
 import json
 import math
@@ -29,7 +37,13 @@ import sys
 
 
 def despike(d, iters=3):
-    """Replace isolated spike days by the median of their neighbourhood."""
+    """Smooth out isolated one-day spikes using the local median.
+
+    A day counts as a spike when it is more than 3x the median of its
+    (up to) 8 neighbours and above 300 visits; it is then replaced by
+    that median. Repeated a few times so neighbouring spikes settle.
+    Neighbours are taken up to 4 days on either side of the day.
+    """
     d = [float(x) for x in d]
     n = len(d)
     for _ in range(iters):
@@ -47,7 +61,11 @@ def despike(d, iters=3):
 
 
 def theil_sen_log(d):
-    """Median pairwise slope of log daily visits (robust to spikes)."""
+    """Median of all pairwise slopes of log daily visits.
+
+    Robust to leftover spikes and to a noisy day or two. With fewer
+    than three positive days there is no slope to read, so return 0.
+    """
     pts = [(i, math.log(y)) for i, y in enumerate(d) if y > 0]
     if len(pts) < 3:
         return 0.0
@@ -62,7 +80,12 @@ def theil_sen_log(d):
 
 
 def geometric_total(level, r, days=30):
-    """Sum of `days` geometric steps from `level`, growth damped 0.97/day."""
+    """Project `level` forward `days` days and sum the daily totals.
+
+    Each day the level grows by the rate `r`, but the rate itself is
+    damped by 0.97 per day, so growth fades instead of compounding
+    forever at full speed.
+    """
     tot = 0.0
     cur = level
     for t in range(1, days + 1):
@@ -87,7 +110,12 @@ def predict(g):
 
 
 def week_pick_count(games):
-    """0 / 3 / 6 / 10 from the platform-wide growth picture."""
+    """Decide 0 / 3 / 6 / 10 picks from the platform-wide growth picture.
+
+    Only games below 25,000 visits count as candidates. If most of
+    them are flat or shrinking, the week is dead and we pick nothing;
+    otherwise the share growing faster than 5% a day sets the size.
+    """
     rs = []
     for g in games:
         if g.get("visits", 0) >= 25000:
